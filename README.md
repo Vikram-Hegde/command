@@ -98,7 +98,7 @@ CommandK needs broad permissions because a palette has to read your browsing con
 
 ## Development
 
-Run `pnpm build`. tsdown bundles each entry as a self-contained IIFE in `build/`, then the build script assembles `dist/chrome` and `dist/firefox` with the right manifest and assets. Chrome gets a service worker, Firefox gets an event page. Reload the extension after you edit. The overlay fetches `palette.css` again on each open, so you see CSS changes without a page reload.
+Run `pnpm build`. tsdown bundles each entry as a self-contained IIFE in `build/`, then the build script assembles `dist/chrome` and `dist/firefox` with the right manifest and assets. Chrome gets a service worker, Firefox gets an event page. Reload the extension after you edit. The overlay loads `palette.css` once per page before showing; reload the page after CSS edits.
 
 Commands:
 

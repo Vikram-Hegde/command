@@ -14,9 +14,11 @@ import { exec as execMsg, newTab as newTabMsg, openUrl as openUrlMsg } from './m
   let shadow: ShadowRoot | null = null;
   const els: Record<string, HTMLElement> = {};
   let isOpen = false;
+  let opening = false;
   let palette: ReturnType<typeof createPaletteController> | null = null;
   let shadowSheet: CSSStyleSheet | null = null;
   let cssState: 'idle' | 'loading' | 'ready' = 'idle';
+  let cssPromise: Promise<void> | null = null;
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
   const LOCAL_ACTIONS: Record<LocalActionId, () => unknown> = {
@@ -115,47 +117,64 @@ import { exec as execMsg, newTab as newTabMsg, openUrl as openUrlMsg } from './m
       )
       .join('');
   }
-  async function loadShadowCss(): Promise<void> {
-    if (!shadow || cssState === 'loading' || cssState === 'ready') return;
+  function loadShadowCss(): Promise<void> {
+    if (!shadow || cssState === 'ready') return Promise.resolve();
+    if (cssPromise) return cssPromise;
     cssState = 'loading';
-    try {
-      const res = await fetch(api.runtime.getURL('palette.css'), { cache: 'no-store' });
-      if (!res.ok) {
-        cssState = 'idle';
-        return;
-      }
-      const css = fontFaces() + (await res.text());
+    cssPromise = (async () => {
       try {
-        if (!shadowSheet) {
-          shadowSheet = new CSSStyleSheet();
-          shadow.adoptedStyleSheets = [...shadow.adoptedStyleSheets, shadowSheet];
+        const res = await fetch(api.runtime.getURL('palette.css'), { cache: 'no-store' });
+        if (!res.ok) {
+          cssState = 'idle';
+          return;
         }
-        shadowSheet.replaceSync(css);
-        if (els.css) els.css.textContent = '';
-      } catch {
-        if (els.css) els.css.textContent = css;
+        const css = fontFaces() + (await res.text());
+        try {
+          if (!shadowSheet) {
+            shadowSheet = new CSSStyleSheet();
+            shadow.adoptedStyleSheets = [...shadow.adoptedStyleSheets, shadowSheet];
+          }
+          shadowSheet.replaceSync(css);
+          if (els.css) els.css.textContent = '';
+        } catch {
+          if (els.css) els.css.textContent = css;
+        }
+        cssState = 'ready';
+      } catch (err) {
+        cssState = 'idle';
+        console.warn('[CommandK] palette.css could not load:', err);
+      } finally {
+        cssPromise = null;
       }
-      cssState = 'ready';
-    } catch (err) {
-      cssState = 'idle';
-      console.warn('[CommandK] palette.css could not load:', err);
-    }
+    })();
+    return cssPromise;
   }
 
   function toggle(): void {
     if (isOpen) close();
-    else openPal();
+    else if (opening) close();
+    else void openPal();
   }
-  function openPal(): void {
+  async function openPal(): Promise<void> {
     if (!host) buildShell();
-    isOpen = true;
-    if (els.inp) (els.inp as HTMLInputElement).value = '';
-    host?.setAttribute('data-open', '');
-    palette?.enter();
-    void loadShadowCss();
-    void palette?.refresh('');
+    if (opening || isOpen) return;
+    opening = true;
+    try {
+      // The injected content script may receive TOGGLE_PALETTE before its
+      // stylesheet fetch finishes; keep the host hidden until styles apply.
+      await loadShadowCss();
+      if (!opening) return;
+      isOpen = true;
+      if (els.inp) (els.inp as HTMLInputElement).value = '';
+      host?.setAttribute('data-open', '');
+      palette?.enter();
+      void palette?.refresh('');
+    } finally {
+      opening = false;
+    }
   }
   function close(): void {
+    opening = false;
     isOpen = false;
     if (host) host.removeAttribute('data-open');
     if (toastTimer) {
