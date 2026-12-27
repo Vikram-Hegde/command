@@ -1,39 +1,8 @@
 /* ui/render.ts — rendering helpers (favicon, items, empty states). */
-import { api, caps as platformCaps } from '../platform.js';
+import { faviconChain } from '../platform.js';
 import { modeById, type Scope } from '../modes.js';
 import type { LoadState } from '../palette/state.js';
-import type { ResultItem } from '../shared.js';
-
-const fav = (url: string): string | null => {
-  try {
-    const h = new URL(url).hostname;
-    return `https://www.google.com/s2/favicons?domain=${h}&sz=32`;
-  } catch {
-    return null;
-  }
-};
-
-const favEndpoint = (url: string): string | null => {
-  if (!platformCaps.faviconCache) return null;
-  try {
-    if (!url || !/^https?:/i.test(url)) return null;
-    return api.runtime.getURL('/_favicon/') + '?pageUrl=' + encodeURIComponent(url) + '&size=32';
-  } catch {
-    return null;
-  }
-};
-
-const iconChain = (url: string, direct: string | undefined): string[] => {
-  const chain: string[] = [];
-  if (direct) chain.push(direct);
-  const ep = favEndpoint(url);
-  if (ep && ep !== direct) chain.push(ep);
-  if (url && /^https?:/i.test(url)) {
-    const s2 = fav(url);
-    if (s2 && !chain.includes(s2)) chain.push(s2);
-  }
-  return chain;
-};
+import type { ResultItem } from '../types.js';
 
 const attrEsc = (s: string): string => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;');
 
@@ -46,7 +15,7 @@ export const escHtml = (s: unknown): string =>
     .replace(/'/g, '&#39;');
 
 const favSpan = (it: ResultItem, PH: Record<string, string>): string => {
-  const chain = iconChain(it.url ?? '', it.directIcon);
+  const chain = faviconChain(it.url ?? '', it.directIcon);
   if (!chain.length) return `<span class="fav fav-ic">${(PH && PH[it.icon ?? '']) || (PH && PH.globe) || ''}</span>`;
   const [first, ...rest] = chain;
   const fb = rest.length ? ` data-fb="${rest.map(encodeURIComponent).join('|')}"` : '';

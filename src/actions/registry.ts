@@ -1,9 +1,12 @@
-/* actions/registry.ts — data-driven action definitions. */
-import { beforeCapture } from '../platform.js';
+/* actions/registry.ts — pure, data-driven action definitions. */
+import type { HandlerId } from './handlers.js';
+import type { Caps } from '../platform.js';
+
+export type LocalActionId = 'print' | 'view-source' | 'scroll-top' | 'scroll-bottom' | 'fullscreen';
 
 export type ActionRun =
-  | { type: 'local'; run: () => unknown }
-  | { type: 'exec'; action: string; payload?: Record<string, unknown>; before?: () => unknown }
+  | { type: 'exec'; action: HandlerId; payload?: Record<string, unknown>; before?: 'capture' }
+  | { type: 'local'; action: LocalActionId }
   | { type: 'engine' }
   | { type: 'clipboard'; field: 'url' | 'title-url' };
 
@@ -15,7 +18,7 @@ export interface Action {
   kw: string;
   run: ActionRun;
   pageOnly?: boolean;
-  requires?: string;
+  requires?: keyof Caps;
 }
 
 export const ACTIONS: Action[] = [
@@ -195,7 +198,7 @@ export const ACTIONS: Action[] = [
     hint: 'Action',
     icon: 'camera',
     kw: 'screenshot capture png image',
-    run: { type: 'exec', action: 'screenshot', before: beforeCapture },
+    run: { type: 'exec', action: 'screenshot', before: 'capture' },
   },
   {
     id: 'print',
@@ -204,7 +207,7 @@ export const ACTIONS: Action[] = [
     icon: 'printer',
     kw: 'print pdf',
     pageOnly: true,
-    run: { type: 'local', run: () => window.print() },
+    run: { type: 'local', action: 'print' },
   },
   {
     id: 'source',
@@ -213,7 +216,7 @@ export const ACTIONS: Action[] = [
     icon: 'code',
     kw: 'source view html code',
     pageOnly: true,
-    run: { type: 'local', run: () => window.open('view-source:' + location.href, '_blank') },
+    run: { type: 'local', action: 'view-source' },
   },
   {
     id: 'scroll-top',
@@ -222,7 +225,7 @@ export const ACTIONS: Action[] = [
     icon: 'arrow-up',
     kw: 'scroll top up',
     pageOnly: true,
-    run: { type: 'local', run: () => window.scrollTo({ top: 0, behavior: 'smooth' }) },
+    run: { type: 'local', action: 'scroll-top' },
   },
   {
     id: 'scroll-bottom',
@@ -231,7 +234,7 @@ export const ACTIONS: Action[] = [
     icon: 'arrow-down',
     kw: 'scroll bottom down',
     pageOnly: true,
-    run: { type: 'local', run: () => window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' }) },
+    run: { type: 'local', action: 'scroll-bottom' },
   },
   {
     id: 'fullscreen',
@@ -240,11 +243,7 @@ export const ACTIONS: Action[] = [
     icon: 'corners-out',
     kw: 'fullscreen f11 present',
     pageOnly: true,
-    run: {
-      type: 'local',
-      run: () =>
-        document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(),
-    },
+    run: { type: 'local', action: 'fullscreen' },
   },
   {
     id: 'zoom-in',

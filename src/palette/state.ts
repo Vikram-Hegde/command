@@ -3,7 +3,7 @@
    came from so closing it always resumes the right mode. */
 
 import type { Scope } from '../modes.js';
-import type { DataCache, ResultItem } from '../shared.js';
+import type { DataCache, ResultItem } from '../types.js';
 
 export const PHASE = {
   SEARCH: 'search',

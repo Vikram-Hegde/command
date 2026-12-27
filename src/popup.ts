@@ -1,8 +1,11 @@
 /* popup.ts — mini palette that works on EVERY tab, including chrome:// where content scripts are blocked. */
-import { api } from './platform.js';
+import { api, beforeCapture, fileAccessAllowed } from './platform.js';
 import { PHOSPHOR as PH } from './phosphor-icons.js';
 import { createPaletteController } from './palette/controller.js';
 import { restrictionFor, type Restriction } from './popup/reachability.js';
+import { runAction } from './actions/execute.js';
+import { togglePaletteOnTab } from './palette/toggle.js';
+import { exec as execMsg, newTab as newTabMsg, openUrl as openUrlMsg } from './messaging.js';
 
 const $ = (id: string): HTMLElement | null => document.getElementById(id);
 if ((PH as unknown as { command?: string }).command) {
@@ -30,24 +33,12 @@ const MESSAGES: Record<Restriction, string> = {
   file: 'For local files, enable “Allow access to file URLs” for full overlay support. Mini palette works.',
 };
 
-const fileAccessAllowed = async (): Promise<boolean> => {
-  try {
-    const ext = api.extension as unknown as { isAllowedFileSchemeAccess?: () => Promise<boolean> };
-    if (!ext?.isAllowedFileSchemeAccess) return true;
-    return await ext.isAllowedFileSchemeAccess();
-  } catch {
-    return false;
-  }
-};
-
-const sendExec = (action: string, payload: Record<string, unknown> = {}): Promise<unknown> =>
-  api.runtime.sendMessage({ type: 'EXEC', action, payload: { tabId, windowId, ...payload } } as unknown as never);
-
 const palette = createPaletteController({
   includePageOnly: false,
   tabLimit: 40,
   tabMatchLimit: 40,
   maxItems: 40,
+  hintTag: 'kbd',
   input,
   list,
   chip,
@@ -55,27 +46,32 @@ const palette = createPaletteController({
   PH: PH as unknown as Record<string, string>,
   onClose: () => window.close(),
   onOpenUrl: async (url, _e, newTab, bg) => {
-    if (newTab || bg) await api.runtime.sendMessage({ type: 'NEW_TAB', url } as unknown as never);
-    else await api.runtime.sendMessage({ type: 'OPEN_URL', url, tabId } as unknown as never);
-    window.close();
+    try {
+      if (newTab || bg) await newTabMsg(url);
+      else await openUrlMsg(url, { tabId: tabId ?? undefined });
+    } catch {
+    } finally {
+      window.close();
+    }
   },
   onAction: async (def) => {
-    const run = def.run;
-    if (run.type === 'clipboard') {
-      if (tabId == null) return window.close();
-      try {
-        const t = await api.tabs.get(tabId);
-        const url = t.url as string;
-        const text = run.field === 'url' ? url : `[${t.title}](${url})`;
-        await navigator.clipboard.writeText(text);
-      } catch {}
-      window.close();
-      return;
-    }
-    if (run.type === 'exec') {
-      if (run.before) await run.before();
-      await sendExec(run.action, { ...run.payload }).catch(() => {});
-    }
+    const base = {
+      ...(tabId != null ? { tabId } : {}),
+      ...(windowId != null ? { windowId } : {}),
+    };
+    try {
+      await runAction(def, {
+        exec: (action, payload) => execMsg(action, { ...base, ...payload }),
+        clipboard: (text) => navigator.clipboard.writeText(text),
+        pageInfo: async () => {
+          if (tabId == null) throw new Error('no active tab');
+          const t = await api.tabs.get(tabId);
+          return { url: t.url ?? '', title: t.title ?? '' };
+        },
+        local: () => {},
+        beforeCapture,
+      });
+    } catch {}
     window.close();
   },
 });
@@ -105,18 +101,6 @@ function setStatus(next: typeof status, message?: string): void {
   if (status !== 'loading') input.disabled = false;
 }
 
-async function toggleWithRetry(tab: number, attempts = 4): Promise<void> {
-  for (let i = 0; i < attempts; i++) {
-    try {
-      await api.tabs.sendMessage(tab, { type: 'TOGGLE_PALETTE' } as unknown as never);
-      return;
-    } catch (err) {
-      if (i === attempts - 1) throw err;
-      await new Promise((r) => setTimeout(r, 50));
-    }
-  }
-}
-
 btn.addEventListener('click', async () => {
   if (status === 'injecting') return;
   setStatus('injecting');
@@ -126,17 +110,10 @@ btn.addEventListener('click', async () => {
     return;
   }
   try {
-    await api.tabs.sendMessage(tab.id, { type: 'TOGGLE_PALETTE' } as unknown as never);
+    await togglePaletteOnTab(tab.id);
     window.close();
   } catch {
-    try {
-      await api.scripting.executeScript({ target: { tabId: tab.id }, files: ['content.js'] });
-      await api.scripting.insertCSS({ target: { tabId: tab.id }, files: ['host.css'] });
-      await toggleWithRetry(tab.id);
-      window.close();
-    } catch {
-      setStatus('failed', 'Could not reach this tab — it is likely restricted. The mini palette above still works.');
-    }
+    setStatus('failed', 'Could not reach this tab — it is likely restricted. The mini palette above still works.');
   }
 });
 

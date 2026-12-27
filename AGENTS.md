@@ -35,29 +35,38 @@ pnpm sign:firefox   # AMO unlisted signing (needs AMO_API_KEY/SECRET)
   lists a single script, so there is no script-order coupling.
 - **No cross-file globals.** Modules `import`/`export` explicitly. Do not add a
   `globalThis` handshake or `window.PHOSPHOR`-style globals.
-- **`src/platform.js` is the only browser-aware module.** Everything else
-  depends on capability names, never on the browser.
-- **`src/shared.js` is pure logic + the action registry + rendering.** Keep it
-  DOM-free; page-only behavior lives on action handlers.
+- **`src/platform.ts` is the only browser-aware module.** Everything else
+  depends on capability names, never on the browser. `createPlatform(api, manifest)`
+  builds the adapters for both profiles; the singleton exports are for
+  extension entry points.
+- **Domain types live in `src/types.ts`.** Do not add a barrel facade; import
+  from the owning module. `src/` has no cross-module type cycles.
+- **Pure core modules.** Search/ranking, modes, the palette state machine,
+  reachability, and the action registry are DOM-free and testable directly.
+  `src/ui/` owns markup, `src/data/` owns snapshot/query fetching, and
+  `src/messaging.ts` owns the typed request/response contract.
 - **Data-driven actions.** Add behavior to the `ACTIONS` registry in
-  `src/shared.js`, not to host switch statements:
-  - `exec` / `payload` — background action to run
+  `src/actions/registry.ts`, not to host switch statements:
+  - `exec` / `payload` — background action to run (typed against `handlers`)
   - `requires` — a capability key; the action hides where unsupported
-  - `before` — a hook (e.g. `beforeCapture`) run before `exec`
-  - `local` — runs in the page; `pageOnly` hides it in the popup
+  - `before: 'capture'` — repaint hook run before `exec` (`beforeCapture`)
+  - `local` — names a page action; `pageOnly` hides it in the popup
+- **One action interpreter.** `src/actions/execute.ts` runs every action
+  descriptor; hosts supply page info, clipboard, local actions, and messaging
+  through an `ActionHost` adapter.
 - **Per-target manifests.** `manifest.json` (Chrome, service worker) +
   `manifest.firefox.json` (overrides: event page, no `favicon`, gecko id).
   `scripts/build.mjs` merges and emits both.
 
 ## Browser compatibility rules
 
-- **Never branch on the browser.** Detect a capability in `platform.js`
+- **Never branch on the browser.** Detect a capability in `platform.ts`
   (`detectCaps`) and consume `caps.<name>`. No `IS_FIREFOX`.
 - **Derive capabilities from the manifest, not API sniffing** — content scripts
   have no `tabs` API, so `tabs.discard`-style checks are wrong there.
 - **Guard manifest reads** so a failure degrades gracefully instead of
   breaking the whole script.
-- **Prefer adapters** in `platform.js` (`page`, `saveImage`, `beforeCapture`)
+- **Prefer adapters** in `platform.ts` (`page`, `saveImage`, `beforeCapture`)
   over inline conditionals.
 - **Test both profiles.** `scripts/test.mjs` asserts capabilities, action
   visibility, and wiring for Chrome and Firefox, and fails if an engine branch
@@ -72,15 +81,16 @@ pnpm sign:firefox   # AMO unlisted signing (needs AMO_API_KEY/SECRET)
 - Firefox has no `tabs.discard` / `tabs.group` → gated by `canDiscard` /
   `canGroup`.
 - Chrome's `captureVisibleTab` can catch the overlay still painted → the
-  screenshot action uses `before: beforeCapture` (double `requestAnimationFrame`).
+  screenshot action declares `before: 'capture'`, which `runAction` maps to
+  `beforeCapture` (double `requestAnimationFrame`).
 - Chrome-only `favicon` permission / `/_favicon/` → gated by `faviconCache`.
 - `Ctrl+Shift+K` clashes with Firefox's Web Console → documented rebinding.
 
 ## Code style
 
-- **Type with JSDoc**, checked by `tsc` (`checkJs`, `@types/chrome`). Annotate
-  public functions and the action/registry shapes. Prefer `/** @type {...} */`
-  casts at DOM boundaries over `any`.
+- **TypeScript strict**, checked by `tsc` with `@types/chrome`. Annotate public
+  functions and the action/registry/messaging shapes; prefer typed adapters at
+  DOM and browser boundaries over `as unknown as` casts.
 - **Formatting is oxfmt's job** (120 cols, single quotes, sorted
   `package.json`). Do not hand-align; run `pnpm format`.
 - **Lint with oxlint** and keep it at zero errors. Avoid being clever: prefer an

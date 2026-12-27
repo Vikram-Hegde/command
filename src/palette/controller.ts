@@ -2,10 +2,11 @@
 import { fetchData } from '../data/fetch.js';
 import { buildItems } from '../search/ranking.js';
 import { itemsHtml, emptyHtml, advanceFav } from '../ui/render.js';
-import { helpHtml, modeById, commandIntent } from '../modes.js';
+import { helpHtml } from '../ui/help.js';
+import { MODES, modeById, commandIntent } from '../modes.js';
 import { ENGINES, nextEngine } from '../engines.js';
 import { getEngine, setEngine } from '../settings.js';
-import { api } from '../platform.js';
+import { exec } from '../messaging.js';
 import { PHASE, clampSelection, createState, transition, type PhaseEvent } from './state.js';
 import type { Action } from '../actions/registry.js';
 
@@ -14,6 +15,7 @@ export interface ControllerOpts {
   tabLimit?: number;
   tabMatchLimit?: number;
   maxItems?: number;
+  hintTag?: 'b' | 'kbd';
   input: HTMLInputElement;
   list: HTMLElement;
   chip: HTMLElement;
@@ -30,6 +32,7 @@ export function createPaletteController(opts: ControllerOpts) {
   const tabLimit = opts.tabLimit ?? 6;
   const tabMatchLimit = opts.tabMatchLimit ?? 8;
   const maxItems = opts.maxItems ?? 60;
+  const hintTag = opts.hintTag ?? 'b';
 
   const state = createState();
   let debounce: ReturnType<typeof setTimeout> | null = null;
@@ -42,10 +45,15 @@ export function createPaletteController(opts: ControllerOpts) {
 
   const normalPlaceholder = 'Press t/h/b/a to scope · / to search · ? for help';
   const searchPlaceholder = (): string => modeById(state.scope).placeholder || 'Type a command…';
-  const NORMAL_FOOTER =
-    '<span><b>t</b> tabs</span><span><b>h</b> history</span><span><b>b</b> bookmarks</span><span><b>a</b> actions</span><span><b>/</b> search</span><span><b>?</b> help</span>';
-  const SEARCH_FOOTER =
-    '<span><b>↑↓</b> navigate</span><span><b>↵</b> open</span><span><b>⇧↵</b> new tab</span><span><b>esc</b> normal mode</span>';
+  const hint = (key: string, desc: string): string => `<span><${hintTag}>${key}</${hintTag}> ${desc}</span>`;
+  const normalHints = (): string =>
+    [
+      ...MODES.filter((m) => m.key !== '/').map((m) => hint(m.key, m.label.toLowerCase())),
+      hint('/', 'search'),
+      hint('?', 'help'),
+    ].join('');
+  const searchHints = (): string =>
+    [hint('↑↓', 'navigate'), hint('↵', 'open'), hint('⇧↵', 'new tab'), hint('esc', 'normal mode')].join('');
 
   function renderStatus(): void {
     if (!chip) return;
@@ -62,24 +70,10 @@ export function createPaletteController(opts: ControllerOpts) {
     if (state.load === 'error') chip.title = 'Browser data unavailable — showing cached results';
     else chip.removeAttribute('title');
     if (hints) {
-      const isPopupHints = hints.id === 'hints';
-      if (isPopupHints) {
-        const normal = NORMAL_FOOTER.replaceAll('<b>', '<kbd>').replaceAll('</b>', '</kbd>');
-        const search = SEARCH_FOOTER.replaceAll('<b>', '<kbd>').replaceAll('</b>', '</kbd>');
-        hints.innerHTML =
-          state.phase === PHASE.HELP
-            ? '<span><kbd>?</kbd> or <kbd>esc</kbd> to close help</span>'
-            : state.phase === PHASE.NORMAL
-              ? normal
-              : search;
-      } else {
-        hints.innerHTML =
-          state.phase === PHASE.HELP
-            ? '<span><b>?</b> or <b>esc</b> to close help</span>'
-            : state.phase === PHASE.NORMAL
-              ? NORMAL_FOOTER
-              : SEARCH_FOOTER;
-      }
+      if (state.phase === PHASE.HELP)
+        hints.innerHTML = `<span><${hintTag}>?</${hintTag}> or <${hintTag}>esc</${hintTag}> to close help</span>`;
+      else if (state.phase === PHASE.NORMAL) hints.innerHTML = normalHints();
+      else hints.innerHTML = searchHints();
     }
   }
 
@@ -239,11 +233,7 @@ export function createPaletteController(opts: ControllerOpts) {
     const newTab = (e as KeyboardEvent).shiftKey;
     const bg = (e as KeyboardEvent).ctrlKey || (e as KeyboardEvent).metaKey;
     if (it.kind === 'tab') {
-      await api.runtime.sendMessage({
-        type: 'EXEC',
-        action: 'switch-tab',
-        payload: { tabId: it.tabId, windowId: it.windowId },
-      });
+      await exec('switch-tab', { tabId: it.tabId, windowId: it.windowId }).catch(() => {});
       if (onClose) onClose();
     } else if (it.kind === 'calc') {
       try {
@@ -256,7 +246,7 @@ export function createPaletteController(opts: ControllerOpts) {
       if (def.run.type === 'engine') {
         await engineReady;
         state.engine = nextEngine(state.engine);
-        setEngine(state.engine);
+        void setEngine(state.engine);
         input.value = '';
         await refresh('');
         if (onToast) onToast(`Search engine: ${state.engine}`);

@@ -25,8 +25,10 @@ globalThis.chrome = {
   tabs: {},
 };
 
-const { detectCaps, pagesFor } = await import('../src/platform.js');
-const { buildItems, actionById } = await import('../src/shared.js');
+const { detectCaps, pagesFor, createPlatform, isInternalUrl } = await import('../src/platform.js');
+const { buildItems } = await import('../src/search/ranking.js');
+const { actionById } = await import('../src/actions/registry.js');
+const { runAction } = await import('../src/actions/execute.js');
 
 const empty = { tabs: [], bookmarks: [], history: [], closed: [] };
 const visible = (caps, id) => buildItems('', 'all', empty, { caps }).some((i) => i.actionId === id);
@@ -51,8 +53,76 @@ check('new tab -> about:newtab', pagesFor(FIREFOX_MANIFEST).newtab === 'about:ne
 
 console.log('Registry');
 const screenshot = actionById('screenshot').run;
-check('screenshot declares a before hook', screenshot.type === 'exec' && typeof screenshot.before === 'function');
+check('screenshot declares a capture hook', screenshot.type === 'exec' && screenshot.before === 'capture');
 check('discard requires a capability', actionById('discard').requires === 'canDiscard');
+check(
+  'local actions stay declarative',
+  actionById('print').run.type === 'local' && actionById('print').run.action === 'print',
+);
+
+console.log('Action execution');
+const calls = [];
+const host = {
+  exec: async (action, payload) => {
+    calls.push(['exec', action, payload]);
+  },
+  clipboard: async (text) => {
+    calls.push(['clipboard', text]);
+  },
+  pageInfo: () => ({ url: 'https://example.com', title: 'Example' }),
+  local: (action) => {
+    calls.push(['local', action]);
+  },
+  beforeCapture: async () => {
+    calls.push(['before']);
+  },
+};
+await runAction(actionById('copy-url'), host);
+check('clipboard run uses page info', calls.at(-1)[0] === 'clipboard' && calls.at(-1)[1] === 'https://example.com');
+await runAction(actionById('screenshot'), host);
+check(
+  'capture action runs before hook before exec',
+  JSON.stringify(calls.at(-2)) === '["before"]' && calls.at(-1)[0] === 'exec' && calls.at(-1)[1] === 'screenshot',
+);
+await runAction(actionById('print'), host);
+check('local action delegates to host', calls.at(-1)[0] === 'local' && calls.at(-1)[1] === 'print');
+
+console.log('Platform factory');
+const chromePlatform = createPlatform(globalThis.chrome, CHROME_MANIFEST);
+const ffPlatform = createPlatform(globalThis.chrome, FIREFOX_MANIFEST);
+check('factory derives Chrome caps', chromePlatform.caps.canGroup && chromePlatform.caps.faviconCache);
+check('factory derives Firefox caps + pages', !ffPlatform.caps.canGroup && ffPlatform.newTab === 'about:newtab');
+check('internal url helper covers browser schemes', isInternalUrl('chrome://settings') && isInternalUrl('about:blank'));
+
+console.log('Data fetching');
+const sent = [];
+let snapshotCalls = 0;
+globalThis.chrome.runtime.sendMessage = async (msg) => {
+  sent.push(msg.type);
+  if (msg.type === 'SNAPSHOT') {
+    snapshotCalls++;
+    return {
+      tabs: [{ id: 1, title: 'A', url: 'https://a.example' }],
+      recentHistory: [],
+      bookmarks: [],
+      recentlyClosed: [],
+    };
+  }
+  if (msg.type === 'SEARCH_HISTORY') {
+    return { results: [{ id: 'h', title: 'Match', url: 'https://match.example' }] };
+  }
+  return { ok: true };
+};
+const { fetchData } = await import('../src/data/fetch.js');
+const emptyData = await fetchData('');
+check('empty query loads snapshot', snapshotCalls === 1 && emptyData.tabs.length === 1);
+sent.length = 0;
+const queried = await fetchData('match');
+check(
+  'typing reuses snapshot and only searches history',
+  snapshotCalls === 1 && JSON.stringify(sent) === '["SEARCH_HISTORY"]',
+);
+check('history query merges into cached snapshot', queried.history[0].url === 'https://match.example');
 
 console.log('Palette state machine');
 const { createState, transition } = await import('../src/palette/state.js');
@@ -104,10 +174,22 @@ check(
   'content favicons are web accessible',
   chromeManifest.web_accessible_resources[0].resources.includes('_favicon/*'),
 );
-for (const f of ['src/background.ts', 'src/shared.ts', 'src/content.ts', 'src/popup.ts']) {
+for (const f of [
+  'src/background.ts',
+  'src/content.ts',
+  'src/popup.ts',
+  'src/types.ts',
+  'src/messaging.ts',
+  'src/actions/registry.ts',
+  'src/actions/execute.ts',
+]) {
   check(`${f} has no engine branch`, !/\bIS_FIREFOX\b/.test(read(f)));
   check(`${f} has no runtime global contract`, !/globalThis\.CMDK_PLATFORM|window\.PHOSPHOR/.test(read(f)));
 }
+check(
+  'action registry has no runtime platform import',
+  !/^import (?!type\b).*from '\.\.\/platform\.js'/m.test(read('src/actions/registry.ts')),
+);
 
 console.log(failures ? `\n${failures} check(s) failed` : '\nall checks passed');
 process.exit(failures ? 1 : 0);

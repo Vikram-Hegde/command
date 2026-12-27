@@ -1,7 +1,10 @@
 /* CommandK overlay — injected on every page, renders into a shadow root. */
-import { api } from './platform.js';
+import { api, beforeCapture } from './platform.js';
 import { PHOSPHOR } from './phosphor-icons.js';
 import { createPaletteController } from './palette/controller.js';
+import { runAction, type ActionHost } from './actions/execute.js';
+import type { LocalActionId } from './actions/registry.js';
+import { exec as execMsg, newTab as newTabMsg, openUrl as openUrlMsg } from './messaging.js';
 
 (() => {
   if ((window as unknown as { __cmdk_injected?: boolean }).__cmdk_injected) return;
@@ -15,6 +18,23 @@ import { createPaletteController } from './palette/controller.js';
   let shadowSheet: CSSStyleSheet | null = null;
   let cssState: 'idle' | 'loading' | 'ready' = 'idle';
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const LOCAL_ACTIONS: Record<LocalActionId, () => unknown> = {
+    print: () => window.print(),
+    'view-source': () => window.open('view-source:' + location.href, '_blank'),
+    'scroll-top': () => window.scrollTo({ top: 0, behavior: 'smooth' }),
+    'scroll-bottom': () => window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' }),
+    fullscreen: () =>
+      document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen(),
+  };
+
+  const actionHost: ActionHost = {
+    exec: (action, payload) => execMsg(action, payload),
+    clipboard: (text) => navigator.clipboard.writeText(text),
+    pageInfo: () => ({ url: location.href, title: document.title }),
+    local: (action) => LOCAL_ACTIONS[action](),
+    beforeCapture,
+  };
 
   function toast(msg: string): void {
     if (!els.inp) return;
@@ -69,42 +89,14 @@ import { createPaletteController } from './palette/controller.js';
         PH: PHOSPHOR as unknown as Record<string, string>,
         onClose: close,
         onToast: toast,
-        onOpenUrl: async (url, _e, newTab, bg) => {
+        onOpenUrl: async (url, _e, openInNewTab, bg) => {
           close();
-          if (newTab || bg)
-            await api.runtime
-              .sendMessage({ type: 'NEW_TAB', url } as unknown as never)
-              .catch(() => window.open(url, '_blank'));
-          else
-            await api.runtime
-              .sendMessage({ type: 'OPEN_URL', url } as unknown as never)
-              .catch(() => (location.href = url));
+          if (openInNewTab || bg) await newTabMsg(url).catch(() => window.open(url, '_blank'));
+          else await openUrlMsg(url).catch(() => (location.href = url));
         },
         onAction: async (def) => {
           close();
-          const run = def.run;
-          if (run.type === 'local') {
-            try {
-              await run.run();
-            } catch {}
-            return;
-          }
-          if (run.type === 'clipboard') {
-            const text = run.field === 'url' ? location.href : `[${document.title}](${location.href})`;
-            try {
-              await navigator.clipboard.writeText(text);
-            } catch {}
-            return;
-          }
-          if (run.type !== 'exec') return;
-          if (run.before) await run.before();
-          await api.runtime
-            .sendMessage({
-              type: 'EXEC',
-              action: run.action,
-              payload: { ...run.payload },
-            } as unknown as never)
-            .catch(() => {});
+          await runAction(def, actionHost).catch(() => {});
         },
       });
       palette.bind();
@@ -213,8 +205,8 @@ import { createPaletteController } from './palette/controller.js';
     window.addEventListener(type, containKeyboard as EventListener, true);
   }
 
-  api.runtime.onMessage.addListener((msg: { type: string }) => {
-    if (msg.type === 'TOGGLE_PALETTE') toggle();
+  api.runtime.onMessage.addListener((msg: { type?: string }) => {
+    if (msg?.type === 'TOGGLE_PALETTE') toggle();
   });
 
   buildShell();

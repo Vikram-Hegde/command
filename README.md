@@ -104,7 +104,7 @@ Commands:
 
 - `pnpm build`: bundle and assemble both targets.
 - `pnpm dev`: rebuild the bundles in watch mode.
-- `pnpm test`: check capabilities and action gating for both engines.
+- `pnpm test`: check capabilities, action gating, state transitions, and bundle wiring for both engines.
 - `pnpm typecheck`: run `tsc` with `strict` and `@types/chrome`.
 - `pnpm lint` / `pnpm lint:fix`: oxlint.
 - `pnpm format` / `pnpm format:check`: oxfmt.
@@ -113,7 +113,7 @@ Commands:
 
 ### Cross-browser architecture
 
-`src/platform.ts` holds all engine differences. It exports a capability object and a few adapters:
+`src/platform.ts` holds all engine differences. `createPlatform(api, manifest)` builds a capability object and adapters for either profile:
 
 ```ts
 import { caps, page, saveImage, beforeCapture } from './platform.js';
@@ -124,7 +124,7 @@ saveImage(dataUrl, filename); // data: vs blob: downloads
 beforeCapture(); // repaint wait where needed
 ```
 
-You write generic code against capability names, never against a browser name. You tag an action with `requires: 'canDiscard'` or `before: beforeCapture` in `src/shared.ts`, and the palette hides it or runs the hook as needed. To support a third engine, you add one adapter and a manifest. You don't touch call sites. The test suite loads `platform.ts` and `shared.ts` under both manifests and checks capabilities, action visibility, and wiring, so a fix for one browser can't break the other.
+You write generic code against capability names, never against a browser name. `src/actions/registry.ts` stays declarative; tag an action with `requires: 'canDiscard'` or `before: 'capture'`, and `src/actions/execute.ts` hides it or runs the hook as needed. Extension surfaces share the typed contract in `src/messaging.ts` and cache browser data per snapshot in `src/data/fetch.ts`. To support a third engine, you add one adapter and a manifest. You don't touch call sites. The test suite exercises `platform.ts`, the action registry/executor, and the data client under both manifests and checks capabilities, action visibility, and wiring, so a fix for one browser can't break the other.
 
 ## Credits
 

@@ -1,23 +1,49 @@
-/* data/fetch.ts — background data fetching. */
-import { api } from '../platform.js';
-import type { DataCache } from '../shared.js';
+/* data/fetch.ts — snapshot cache plus query-scoped history search. */
+import { fetchSnapshot, searchHistory, type SnapshotResponse } from '../messaging.js';
+import type { DataCache } from '../types.js';
+
+let snapshot: DataCache | null = null;
+let inflight: Promise<DataCache> | null = null;
+let version = 0;
+
+function toCache(d: SnapshotResponse): DataCache {
+  return {
+    tabs: d.tabs || [],
+    bookmarks: d.bookmarks || [],
+    history: d.recentHistory || [],
+    closed: d.recentlyClosed || [],
+  };
+}
+
+function loadSnapshot(fresh: boolean): Promise<DataCache> {
+  if (!fresh && snapshot) return Promise.resolve(snapshot);
+  if (!fresh && inflight) return inflight;
+  const seq = ++version;
+  const p = fetchSnapshot()
+    .then((d) => {
+      const cache = toCache(d);
+      if (seq === version) snapshot = cache;
+      return cache;
+    })
+    .finally(() => {
+      if (inflight === p) inflight = null;
+    });
+  inflight = p;
+  return p;
+}
 
 export async function fetchData(q: string): Promise<DataCache | null> {
   try {
-    const d = (await api.runtime.sendMessage({ type: 'INIT_DATA', query: q })) as Record<string, unknown>;
-    const data: DataCache = {
-      tabs: (d.tabs as unknown[]) || [],
-      bookmarks: (d.bookmarks as unknown[]) || [],
-      history: (d.recentHistory as unknown[]) || [],
-      closed: (d.recentlyClosed as unknown[]) || [],
-    };
-    if (q) {
-      try {
-        const h = (await api.runtime.sendMessage({ type: 'SEARCH_HISTORY', query: q })) as Record<string, unknown>;
-        data.history = (h.results as unknown[]) || data.history;
-      } catch {}
+    // An empty query means the palette just opened (or was cleared): refresh the
+    // snapshot. Typing reuses it and only queries history.
+    const base = await loadSnapshot(!q);
+    if (!q) return { ...base };
+    try {
+      const h = await searchHistory(q);
+      return { ...base, history: h.results || base.history };
+    } catch {
+      return { ...base };
     }
-    return data;
   } catch {
     return null;
   }

@@ -1,45 +1,41 @@
 // background.ts — MV3 service worker (Chrome) / event page (Firefox).
 import { api } from './platform.js';
 import { handlers } from './actions/handlers.js';
-import type { Message } from './messaging.js';
+import { togglePaletteOnTab } from './palette/toggle.js';
+import type { MessageOf, ResponseOf, RuntimeMessage, RuntimeMessageType } from './messaging.js';
 
-interface BgMessage extends Record<string, unknown> {
-  type: string;
-  query?: string;
-  action?: string;
-  payload?: Record<string, unknown>;
-  url?: string;
-  tabId?: number;
-}
+type MessageHandler<K extends RuntimeMessageType> = (
+  msg: MessageOf<K>,
+  sender: chrome.runtime.MessageSender,
+) => Promise<ResponseOf<K>>;
 
-type MessageHandler = (msg: BgMessage, sender: chrome.runtime.MessageSender) => Promise<unknown>;
-
-const MESSAGE_HANDLERS: Record<string, MessageHandler> = {
-  INIT_DATA: async (msg) => {
-    const q = String(msg.query || '').slice(0, 100);
+const MESSAGE_HANDLERS: { [K in RuntimeMessageType]: MessageHandler<K> } = {
+  SNAPSHOT: async () => {
     const [tabs, recentHistory, bookmarks, recentlyClosed] = await Promise.all([
       api.tabs.query({}),
-      api.history.search({ text: q || '', maxResults: q ? 20 : 8, startTime: Date.now() - 30 * 864e5 }),
-      queryBookmarks(q),
-      api.sessions.getRecentlyClosed({ maxResults: 5 }).catch(() => [] as unknown[]),
+      api.history.search({ text: '', maxResults: 8, startTime: Date.now() - 30 * 864e5 }),
+      queryBookmarks(''),
+      api.sessions.getRecentlyClosed({ maxResults: 5 }).catch(() => [] as chrome.sessions.Session[]),
     ]);
     return { tabs, recentHistory, bookmarks, recentlyClosed };
   },
   SEARCH_HISTORY: async (msg) => {
-    const results = await api.history.search({ text: String(msg.query || ''), maxResults: 12 });
+    const results = await api.history.search({ text: String(msg.query || '').slice(0, 100), maxResults: 12 });
     return { results };
   },
   EXEC: async (msg, sender) => {
-    await execAction(msg.action as string, (msg.payload as Record<string, unknown>) ?? {}, sender);
+    const handler = handlers[msg.action];
+    if (typeof handler !== 'function') throw new Error(`unknown action: ${msg.action}`);
+    await handler(msg.payload ?? {}, sender);
     return { ok: true };
   },
   NEW_TAB: async (msg) => {
-    if (!msg.url || typeof msg.url !== 'string') return { ok: false, error: 'invalid url' };
+    if (!msg.url || typeof msg.url !== 'string') throw new Error('invalid url');
     await api.tabs.create({ url: msg.url, active: true });
     return { ok: true };
   },
   OPEN_URL: async (msg, sender) => {
-    if (!msg.url || typeof msg.url !== 'string') return { ok: false, error: 'invalid url' };
+    if (!msg.url || typeof msg.url !== 'string') throw new Error('invalid url');
     const targetId = msg.tabId ?? sender.tab?.id;
     if (targetId) await api.tabs.update(targetId, { url: msg.url });
     else await api.tabs.create({ url: msg.url });
@@ -52,28 +48,30 @@ api.commands?.onCommand.addListener(async (command: string) => {
   const [tab] = await api.tabs.query({ active: true, currentWindow: true });
   if (!tab?.id) return;
   try {
-    await api.tabs.sendMessage(tab.id, { type: 'TOGGLE_PALETTE' } as unknown as Message);
+    await togglePaletteOnTab(tab.id);
   } catch {
-    try {
-      await api.scripting.executeScript({ target: { tabId: tab.id }, files: ['content.js'] });
-      await api.scripting.insertCSS({ target: { tabId: tab.id }, files: ['host.css'] });
-      await api.tabs.sendMessage(tab.id, { type: 'TOGGLE_PALETTE' } as unknown as Message);
-    } catch {
-      console.warn('[CommandK] cannot reach tab:', tab.url);
-    }
+    console.warn('[CommandK] cannot reach tab:', tab.url);
   }
 });
 
 api.runtime.onMessage.addListener(
-  (msg: BgMessage, sender: chrome.runtime.MessageSender, sendResponse: (response: unknown) => void) => {
-    const handler = MESSAGE_HANDLERS[msg.type];
-    if (!handler) {
-      sendResponse({ ok: false, error: `unknown message: ${msg.type}` });
+  (msg: unknown, sender: chrome.runtime.MessageSender, sendResponse: (response: unknown) => void) => {
+    if (!msg || typeof msg !== 'object' || !('type' in msg)) {
+      sendResponse({ ok: false, error: 'malformed message' });
       return false;
     }
+    const type = (msg as { type: string }).type;
+    if (!Object.hasOwn(MESSAGE_HANDLERS, type)) {
+      sendResponse({ ok: false, error: `unknown message: ${type}` });
+      return false;
+    }
+    const handler = MESSAGE_HANDLERS[type as RuntimeMessageType] as (
+      m: RuntimeMessage,
+      s: chrome.runtime.MessageSender,
+    ) => Promise<unknown>;
     void (async () => {
       try {
-        sendResponse(await handler(msg, sender));
+        sendResponse(await handler(msg as RuntimeMessage, sender));
       } catch (err) {
         sendResponse({ ok: false, error: err instanceof Error ? err.message : String(err) });
       }
@@ -104,14 +102,4 @@ function flattenBookmarks(
     if (out.length > 60) break;
   }
   return out;
-}
-
-async function execAction(
-  action: string,
-  p: Record<string, unknown> = {},
-  sender: chrome.runtime.MessageSender,
-): Promise<void> {
-  const handler = handlers[action];
-  if (!handler) throw new Error(`unknown action: ${action}`);
-  await handler(p, sender);
 }

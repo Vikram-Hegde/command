@@ -3,7 +3,7 @@ import { api, page, newTab, saveImage } from '../platform.js';
 
 export type Handler = (payload: Record<string, unknown>, sender: chrome.runtime.MessageSender) => Promise<void>;
 
-export const handlers: Record<string, Handler> = {
+export const handlers = {
   'switch-tab': async (p) => {
     await api.tabs.update(p.tabId as number, { active: true });
     await api.windows.update(p.windowId as number, { focused: true });
@@ -63,13 +63,11 @@ export const handlers: Record<string, Handler> = {
   },
   'go-back': async (p, sender) => {
     const tabId = (p.tabId as number | undefined) ?? sender.tab?.id;
-    if (tabId != null)
-      await (api.tabs as unknown as { goBack: (id: number) => Promise<void> }).goBack(tabId).catch(() => {});
+    if (tabId != null && typeof api.tabs.goBack === 'function') await api.tabs.goBack(tabId).catch(() => {});
   },
   'go-forward': async (p, sender) => {
     const tabId = (p.tabId as number | undefined) ?? sender.tab?.id;
-    if (tabId != null)
-      await (api.tabs as unknown as { goForward: (id: number) => Promise<void> }).goForward(tabId).catch(() => {});
+    if (tabId != null && typeof api.tabs.goForward === 'function') await api.tabs.goForward(tabId).catch(() => {});
   },
   'new-tab': async (p) => {
     await api.tabs.create({ url: (p.url as string | undefined) || newTab });
@@ -78,10 +76,7 @@ export const handlers: Record<string, Handler> = {
     await api.windows.create({ url: p.url as string | undefined, incognito: !!p.incognito });
   },
   'reopen-closed': async () => {
-    const closed = (await api.sessions.getRecentlyClosed({ maxResults: 1 })) as unknown as {
-      tab?: { sessionId: string };
-      window?: { sessionId: string };
-    }[];
+    const closed = await api.sessions.getRecentlyClosed({ maxResults: 1 });
     if (closed?.[0]?.tab) await api.sessions.restore(closed[0].tab.sessionId);
     else if (closed?.[0]?.window) await api.sessions.restore(closed[0].window.sessionId);
   },
@@ -90,15 +85,12 @@ export const handlers: Record<string, Handler> = {
     if (tabId != null) await api.windows.create({ tabId });
   },
   'group-tab': async (p, sender) => {
-    if (!(api.tabs as unknown as { group?: unknown }).group) return;
+    if (typeof api.tabs.group !== 'function' || typeof api.tabs.ungroup !== 'function') return;
     const tabId = (p.tabId as number | undefined) ?? sender.tab?.id;
     if (tabId == null) return;
-    const t = (await api.tabs.get(tabId)) as unknown as { groupId: number };
-    if (t.groupId > 0) await (api.tabs as unknown as { ungroup: (id: number) => Promise<void> }).ungroup(tabId);
-    else
-      await (api.tabs as unknown as { group: (opts: { tabIds: number[] }) => Promise<void> }).group({
-        tabIds: [tabId],
-      });
+    const t = await api.tabs.get(tabId);
+    if (t.groupId > 0) await api.tabs.ungroup(tabId);
+    else await api.tabs.group({ tabIds: [tabId] });
   },
   zoom: async (p, sender) => {
     const tabId = (p.tabId as number | undefined) ?? sender.tab?.id;
@@ -126,7 +118,8 @@ export const handlers: Record<string, Handler> = {
   },
   discard: async (p, sender) => {
     const tabId = (p.tabId as number | undefined) ?? sender.tab?.id;
-    if (tabId != null && (api.tabs as unknown as { discard?: (id: number) => Promise<void> }).discard)
-      await (api.tabs as unknown as { discard: (id: number) => Promise<void> }).discard(tabId);
+    if (tabId != null && typeof api.tabs.discard === 'function') await api.tabs.discard(tabId);
   },
-};
+} satisfies Record<string, Handler>;
+
+export type HandlerId = keyof typeof handlers;

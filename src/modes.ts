@@ -1,6 +1,6 @@
-/* modes.ts — vim-style scopes. */
+/* modes.ts — vim-style scopes and keyboard intents. */
 
-import type { ResultItem } from './shared.js';
+import { GROUPS, type GroupId, type ResultItem } from './types.js';
 
 export const SCOPES = ['all', 'tabs', 'history', 'bookmarks', 'actions'] as const;
 export type Scope = (typeof SCOPES)[number];
@@ -10,21 +10,51 @@ export interface Mode {
   key: string;
   label: string;
   placeholder: string;
-  groups: string[] | null;
+  help: string;
+  groups: GroupId[] | null;
 }
 
 export const MODES: Mode[] = [
-  { id: 'all', key: '/', label: 'All', placeholder: 'Type a command, tab, bookmark…', groups: null },
+  {
+    id: 'all',
+    key: '/',
+    label: 'All',
+    placeholder: 'Type a command, tab, bookmark…',
+    help: 'Search everything',
+    groups: null,
+  },
   {
     id: 'tabs',
     key: 't',
     label: 'Tabs',
     placeholder: 'Search open tabs…',
-    groups: ['Current / Open Tabs', 'Open Tabs'],
+    help: 'Open tabs only',
+    groups: [GROUPS.currentTabs, GROUPS.openTabs],
   },
-  { id: 'history', key: 'h', label: 'History', placeholder: 'Search history…', groups: ['History', 'Recently Closed'] },
-  { id: 'bookmarks', key: 'b', label: 'Bookmarks', placeholder: 'Search bookmarks…', groups: ['Bookmarks'] },
-  { id: 'actions', key: 'a', label: 'Actions', placeholder: 'Search actions…', groups: ['Actions'] },
+  {
+    id: 'history',
+    key: 'h',
+    label: 'History',
+    placeholder: 'Search history…',
+    help: 'History and recently closed',
+    groups: [GROUPS.history, GROUPS.recentlyClosed],
+  },
+  {
+    id: 'bookmarks',
+    key: 'b',
+    label: 'Bookmarks',
+    placeholder: 'Search bookmarks…',
+    help: 'Bookmarks only',
+    groups: [GROUPS.bookmarks],
+  },
+  {
+    id: 'actions',
+    key: 'a',
+    label: 'Actions',
+    placeholder: 'Search actions…',
+    help: 'Browser actions only',
+    groups: [GROUPS.actions],
+  },
 ];
 
 export const modeById = (id: string): Mode => MODES.find((m) => m.id === id) || MODES[0];
@@ -33,7 +63,8 @@ export const modeByKey = (key: string): Mode | undefined => MODES.find((m) => m.
 
 export const scopedItems = (items: ResultItem[], modeId: string): ResultItem[] => {
   const m = modeById(modeId);
-  return m.groups ? items.filter((it) => m.groups!.includes(it.group)) : items;
+  const groups = m.groups;
+  return groups ? items.filter((it) => groups.includes(it.group)) : items;
 };
 
 export type Intent =
@@ -56,38 +87,4 @@ export function commandIntent(key: string): Intent | null {
   if (key === 'Escape') return { type: 'escape' };
   if (key === 'q') return { type: 'close' };
   return null;
-}
-
-/** Static cheatsheet markup; hosts inject it into their own list container. */
-export function helpHtml(): string {
-  const rows = (list: [string, string][]) =>
-    list
-      .map(
-        ([k, d]) =>
-          `<div class="cmdk-help-row"><span class="cmdk-help-k">${k}</span><span class="cmdk-help-d">${d}</span></div>`,
-      )
-      .join('');
-  return `
-    <div class="cmdk-help">
-      <div class="cmdk-help-head">Keyboard reference</div>
-      <div class="cmdk-help-sec">Modes <span>Esc from search, then…</span></div>
-      ${rows([
-        ['t', 'Open tabs only'],
-        ['h', 'History and recently closed'],
-        ['b', 'Bookmarks only'],
-        ['a', 'Browser actions only'],
-        ['/', 'Search everything'],
-        ['i', 'Search the current scope'],
-        ['?', 'Toggle this help'],
-      ])}
-      <div class="cmdk-help-sec">Navigate <span>in NORMAL mode</span></div>
-      ${rows([
-        ['↑ ↓ / j k', 'Move selection'],
-        ['↵', 'Open'],
-        ['⇧↵', 'Open in new tab'],
-        ['⌃↵ / ⌘↵', 'Open in background'],
-        ['esc', 'Back · close'],
-        ['q', 'Close palette'],
-      ])}
-    </div>`;
 }
